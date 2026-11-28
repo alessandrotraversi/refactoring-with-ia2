@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 
-from . import config
+from . import config, guard
 
 BRT = timezone(timedelta(hours=-3))
 
@@ -85,12 +85,24 @@ def employee_block(employee: dict) -> str:
     )
 
 
+def context_blocks(tenant_id: str, chunks: list[dict]) -> tuple[list[str], int]:
+    """Os trechos como entram no prompt: só texto visível e permitido (ADR 0004). Devolve os blocos e quantas
+    linhas foram removidas."""
+    blocks, removed = [], 0
+    for c in chunks:
+        content, dropped = guard.sanitize_for_context(c["content"], tenant_id)
+        removed += dropped
+        if content.strip():
+            blocks.append(f"[source: {c['doc_id']}]\n{content}\n")
+    return blocks, removed
+
+
 def build_messages(tenant_id: str, question: str, chunks: list[dict], employee: dict | None) -> list[dict]:
     blocks = []
     if employee is not None:
         blocks.append(employee_block(employee))
-    for c in chunks:
-        blocks.append(f"[source: {c['doc_id']}]\n{c['content']}\n")
+    document_blocks, _ = context_blocks(tenant_id, chunks)
+    blocks.extend(document_blocks)
     user = (
         "TASK: answer\n"
         f"QUESTION: {question}\n"

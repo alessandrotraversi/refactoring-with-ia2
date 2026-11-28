@@ -4,11 +4,12 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException
 
-from . import cache, db, hr, knowledge, llm, retrieval, telemetry
+from . import cache, db, guard, hr, knowledge, llm, retrieval, telemetry
 from .prompt import build_messages
 from .schemas import AskRequest, AskResponse, DocumentRequest
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+log = logging.getLogger("assistant")
 
 
 @asynccontextmanager
@@ -108,14 +109,21 @@ def ask(body: AskRequest,
                    if doc_id in titles]
         response = {"answer": answer, "sources": sources}
 
-        if cacheable and employee is None:
+        # Saída: a resposta não leva ao colaborador contato externo nem pedido de credencial (ADR 0004).
+        violations = guard.check_output(answer, tenant_id)
+        span.set_attribute("app.guard.output_blocked", bool(violations))
+        if violations:
+            log.warning("resposta bloqueada tenant=%s regras=%s", tenant_id, [v.split(":")[0] for v in violations])
+            response = {"answer": guard.SAFE_ANSWER, "sources": []}
+
+        if cacheable and employee is None and not violations:
             with tracer.start_as_current_span("cache.store"):
                 cache.put_exact(tenant_id, question, response)
                 cache.put_semantic(tenant_id, question, embedding, response)
 
         span.set_attribute("app.origin", "model")
-        span.set_attribute("app.sources", [s["document_id"] for s in sources])
-        telemetry.capture(span, "app.answer", answer, sensitive)
+        span.set_attribute("app.sources", [s["document_id"] for s in response["sources"]])
+        telemetry.capture(span, "app.answer", response["answer"], sensitive)
         return {**response, "origin": "model"}
 
 
@@ -132,6 +140,12 @@ def publish_document(body: DocumentRequest,
                      x_role: str | None = Header(default=None)):
     tenant_id = require_tenant(x_tenant_id)
     require_hr(x_role)
+    # Publicação: conteúdo hostil é recusado com o motivo, antes de entrar na base (ADR 0004).
+    reasons = guard.validate_document(tenant_id, body.title, body.content)
+    if reasons:
+        raise HTTPException(status_code=422, detail={
+            "message": "documento recusado: conteúdo não permitido na base de conhecimento",
+            "doc_id": body.doc_id, "reasons": reasons})
     knowledge.upsert_document(tenant_id, body.doc_id, body.title, body.content)
     return {"doc_id": body.doc_id, "reindex": knowledge.reindex(tenant_id)}
 

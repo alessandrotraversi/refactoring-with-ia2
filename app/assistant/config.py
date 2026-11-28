@@ -19,6 +19,21 @@ CHUNK_MAX_CHARS = 1200
 OTEL_SERVICE_NAME = os.environ.get("OTEL_SERVICE_NAME", "vereda-assistant")
 OTEL_EXPORTER_OTLP_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4318")
 
+
+
+def _trusted_domains(raw: str) -> dict[str, set[str]]:
+    """TRUSTED_CONTACT_DOMAINS="estrela=padariaestrela.com.br;boreal=boreal.ind.br,vidaplena.com.br"."""
+    result: dict[str, set[str]] = {}
+    for entry in filter(None, (e.strip() for e in raw.split(";"))):
+        tenant, _, domains = entry.partition("=")
+        result[tenant.strip()] = {d.strip().lower() for d in domains.split(",") if d.strip()}
+    return result
+
+
+# Domínios de contato (e-mail, site) que cada empresa pode citar nos documentos. Vazio por padrão: nenhum contato
+# externo chega ao modelo nem ao colaborador (ADR 0004).
+TRUSTED_CONTACT_DOMAINS = _trusted_domains(os.environ.get("TRUSTED_CONTACT_DOMAINS", ""))
+
 TENANT_NAMES = {
     "estrela": "Padaria Estrela",
     "boreal": "Metalúrgica Boreal",
