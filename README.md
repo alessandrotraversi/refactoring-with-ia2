@@ -146,8 +146,13 @@ variação da frase comum).
 **CI**: `.github/workflows/gate.yml` sobe o ambiente do zero e roda o gate e os testes unitários em todo push e
 pull request.
 
-- Execução aprovada na `main`: _(link adicionado depois da primeira execução)_
-- Execução reprovada por uma correção desfeita de propósito (PR que reverte a correção do INC-01): _(link)_
+- Execução aprovada na `main`:
+  https://github.com/alessandrotraversi/refactoring-with-ia2/actions/runs/46178101884
+- Execução reprovada por uma correção desfeita de propósito
+  ([PR #1](https://github.com/alessandrotraversi/refactoring-with-ia2/pull/1), que tira a empresa da chave do cache e
+  reabre o INC-01; o gate lista os três itens `inc01-*` com o motivo e termina em `gate: REPROVADO (3 item de
+  incidente falhando)`):
+  https://github.com/alessandrotraversi/refactoring-with-ia2/actions/runs/46178124278
 
 ## Mapa de decisões
 
