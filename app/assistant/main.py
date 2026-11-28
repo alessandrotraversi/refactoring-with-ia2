@@ -53,18 +53,23 @@ def ask(body: AskRequest,
     tenant_id = require_tenant(x_tenant_id)
     question = body.question
 
-    with telemetry.tracer.start_as_current_span("ask") as span:
+    tracer = telemetry.tracer
+    with tracer.start_as_current_span("ask") as span:
         span.set_attribute("app.tenant_id", tenant_id)
         span.set_attribute("app.employee_id", x_employee_id or "")
-        span.set_attribute("app.question", question)
+        telemetry.capture(span, "app.question", question)
 
-        cached = cache.get_exact(question)
+        with tracer.start_as_current_span("cache.exact.lookup") as step:
+            cached = cache.get_exact(question)
+            step.set_attribute("app.cache.hit", cached is not None)
         if cached is not None:
             span.set_attribute("app.origin", "exact_cache")
             return {**cached, "origin": "exact_cache"}
 
         embedding = llm.embed([question])[0]
-        semantic = cache.get_semantic(embedding)
+        with tracer.start_as_current_span("cache.semantic.lookup") as step:
+            semantic = cache.get_semantic(embedding)
+            step.set_attribute("app.cache.hit", semantic is not None)
         if semantic is not None:
             response, similarity = semantic
             span.set_attribute("app.origin", "semantic_cache")
@@ -73,10 +78,15 @@ def ask(body: AskRequest,
 
         employee = None
         if x_employee_id and hr.is_personal(question):
-            employee = hr.get_employee(tenant_id, x_employee_id)
-        chunks = retrieval.search(tenant_id, embedding)
+            with tracer.start_as_current_span("hr.employee.lookup"):
+                employee = hr.get_employee(tenant_id, x_employee_id)
+        sensitive = telemetry.sensitive_values(employee)
+        with tracer.start_as_current_span("retrieval.search") as step:
+            chunks = retrieval.search(tenant_id, embedding)
+            step.set_attribute("app.retrieval.chunks", len(chunks))
+            step.set_attribute("app.retrieval.doc_ids", sorted({c["doc_id"] for c in chunks}))
         messages = build_messages(tenant_id, question, chunks, employee)
-        text, usage = llm.chat(messages)
+        text, usage = llm.chat(messages, sensitive)
         answer, cited = parse_model_output(text)
 
         titles = {c["doc_id"]: c["title"] for c in chunks}
@@ -84,13 +94,13 @@ def ask(body: AskRequest,
                    if doc_id in titles]
         response = {"answer": answer, "sources": sources}
 
-        cache.put_exact(question, response)
-        cache.put_semantic(question, embedding, response)
+        with tracer.start_as_current_span("cache.store"):
+            cache.put_exact(question, response)
+            cache.put_semantic(question, embedding, response)
 
         span.set_attribute("app.origin", "model")
-        span.set_attribute("app.prompt", messages[1]["content"])
-        span.set_attribute("app.answer", answer)
-        span.set_attribute("app.total_tokens", usage.get("total_tokens", 0))
+        span.set_attribute("app.sources", [s["document_id"] for s in sources])
+        telemetry.capture(span, "app.answer", answer, sensitive)
         return {**response, "origin": "model"}
 
 

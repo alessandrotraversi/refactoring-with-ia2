@@ -1,0 +1,82 @@
+# OpenTelemetry Collector: o único caminho dos traces da aplicação até o Jaeger (ADR 0005).
+#
+# A aplicação decide o que capturar (APP_ENV). O Collector é a última barreira antes do backend:
+#   1. em production, remove qualquer atributo de conteúdo (pergunta, mensagens, resposta), mesmo que a aplicação
+#      o capture por engano;
+#   2. em qualquer ambiente, redige CPF e salário de todos os atributos de span, evento e recurso.
+#
+# Sintaxe: ${...} é expansão de variável de ambiente, então o grupo de captura se escreve $${1}. As strings OTTL usam
+# aspas duplas (a instrução inteira fica entre aspas simples no YAML) e cada \ da regex vai dobrado.
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+
+  # Política de captura por ambiente: em production nenhum conteúdo sai do Collector.
+  transform/content_policy:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        conditions:
+          - 'resource.attributes["deployment.environment.name"] != "development"'
+        statements:
+          - 'delete_matching_keys(attributes, "^(app\\.(question|answer|prompt)|gen_ai\\.(input\\.messages|output\\.messages|system_instructions|prompt|completion).*)$")'
+      - context: spanevent
+        conditions:
+          - 'resource.attributes["deployment.environment.name"] != "development"'
+        statements:
+          - 'delete_matching_keys(attributes, "^(app\\.(question|answer|prompt)|gen_ai\\.(input\\.messages|output\\.messages|system_instructions|prompt|completion).*)$")'
+
+  # Redação de dados pessoais, em qualquer ambiente.
+  transform/redact_pii:
+    error_mode: ignore
+    trace_statements:
+      - context: resource
+        statements:
+          - 'replace_all_patterns(attributes, "value", "\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}", "[CPF REDIGIDO]")'
+      - context: span
+        statements:
+          # atributos cujo nome já diz que são CPF ou salário saem inteiros
+          - 'delete_matching_keys(attributes, "(?i).*(cpf|salary|salario|salário).*")'
+          # CPF formatado e CPF só com dígitos
+          - 'replace_all_patterns(attributes, "value", "\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}", "[CPF REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "\\b\\d{11}\\b", "[CPF REDIGIDO]")'
+          # valor em reais logo depois de "salário"/"salary" (ex.: "Salário: R$ 4.850,00", "salary": "R$ 7.400,00")
+          - 'replace_all_patterns(attributes, "value", "(?i)(sal[aá]r(?:io|y)[^0-9\\n]{0,30}?)(?:R\\$\\s?)?\\d{1,3}(?:\\.\\d{3})*,\\d{2}", "$${1}[SALÁRIO REDIGIDO]")'
+          - 'replace_pattern(name, "\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}", "[CPF REDIGIDO]")'
+      - context: spanevent
+        statements:
+          - 'delete_matching_keys(attributes, "(?i).*(cpf|salary|salario|salário).*")'
+          - 'replace_all_patterns(attributes, "value", "\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}", "[CPF REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "\\b\\d{11}\\b", "[CPF REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "(?i)(sal[aá]r(?:io|y)[^0-9\\n]{0,30}?)(?:R\\$\\s?)?\\d{1,3}(?:\\.\\d{3})*,\\d{2}", "$${1}[SALÁRIO REDIGIDO]")'
+
+  batch:
+    timeout: 1s
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/content_policy, transform/redact_pii, batch]
+      exporters: [otlp/jaeger]

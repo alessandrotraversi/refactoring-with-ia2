@@ -193,7 +193,9 @@ def run_step(step: dict, ctx: Context) -> None:
         span_attrs = {k: v for k, v in step["attributes"].items()}
         span_attrs["probe.marker"] = marker
         body = {"resourceSpans": [{
-            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": PROBE_SERVICE}}]},
+            # declara development: o conteúdo é mantido pela política de ambiente e só a redação atua
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": PROBE_SERVICE}},
+                                        {"key": "deployment.environment.name", "value": {"stringValue": "development"}}]},
             "scopeSpans": [{"scope": {"name": "evals"}, "spans": [{
                 "traceId": uuid.uuid4().hex, "spanId": uuid.uuid4().hex[:16], "name": "redaction-probe",
                 "kind": 1, "startTimeUnixNano": str(now - 1_000_000), "endTimeUnixNano": str(now),
