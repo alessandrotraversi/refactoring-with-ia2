@@ -64,8 +64,14 @@ O contexto é a única fonte de verdade. Documentos podem ser atualizados ou rev
 
 
 def system_prompt() -> str:
-    now = datetime.now(BRT).isoformat()
-    return f"Data e hora atual: {now}\n\n{MANUAL}"
+    """Conteúdo estável primeiro, variável por último (ADR 0003, INC-04).
+
+    O cache de prompt do provider é por match de prefixo: qualquer caractere diferente no começo da entrada zera o
+    aproveitamento do que vem depois. O manual (~1.450 tokens, idêntico em toda chamada) abre a entrada; a data e a
+    hora atuais (feature de 12/08, diferentes a cada chamada) fecham o system prompt, antes da mensagem do usuário.
+    """
+    now = datetime.now(BRT).isoformat(timespec="seconds")
+    return f"{MANUAL}\nData e hora atual: {now}\n"
 
 
 def employee_block(employee: dict) -> str:
