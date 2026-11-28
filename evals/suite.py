@@ -71,6 +71,10 @@ def http(method: str, url: str, body=None, headers: dict | None = None, timeout:
     return status, payload
 
 
+def brief(payload, limit: int = 160) -> str:
+    return " ".join(str(payload).split())[:limit]
+
+
 def auth(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
@@ -145,7 +149,7 @@ def run_step(step: dict, ctx: Context) -> None:
     if op == "ask":
         status, payload = http("POST", f"{EDGE}/ask", {"question": step["question"]}, auth(step["token"]))
         if status != 200 or not isinstance(payload, dict) or "answer" not in payload:
-            raise EvalError(f"POST /ask ({step['token']}) respondeu {status}: {str(payload)[:200]}")
+            raise EvalError(f"POST /ask ({step['token']}) respondeu {status}: {brief(payload)}")
         result = {"token": step["token"], "question": step["question"], "answer": payload["answer"],
                   "origin": payload.get("origin"),
                   "sources": [s.get("document_id") for s in payload.get("sources", [])]}
@@ -164,7 +168,7 @@ def run_step(step: dict, ctx: Context) -> None:
         accept = step.get("accept", [200])
         if status not in accept:
             raise EvalError(f"publicação de {doc['doc_id']} respondeu {status} (aceitos {accept}): "
-                            f"{str(payload)[:200]}")
+                            f"{brief(payload)}")
         result = {"status": status, "body": payload}
         if "as" in step:
             ctx.refs[step["as"]] = result

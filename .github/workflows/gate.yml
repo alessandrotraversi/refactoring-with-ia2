@@ -1,0 +1,40 @@
+name: gate
+
+# Sobe o ambiente do zero e roda o gate de qualidade (comparação pareada com evals/baselines/v1-baseline.json)
+# em todo push e pull request. Ver docs/adr/0006-regras-do-gate-de-qualidade.md.
+on:
+  push:
+  pull_request:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sobe o ambiente (production)
+        run: |
+          cp .env.example .env
+          docker compose down -v
+          docker compose up -d --build --wait
+          curl -sf localhost:8000/health
+
+      - name: Gate (suíte + comparação com a baseline v1)
+        run: python3 evals/gate.py
+
+      - name: Testes unitários (camadas de contexto e saída do INC-05, prefixo do INC-04)
+        if: always()
+        run: make unit
+
+      - name: Relatório da suíte
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: evals/reports/
+          if-no-files-found: warn
+
+      - name: Logs do compose
+        if: failure()
+        run: docker compose logs --no-color --tail 200
