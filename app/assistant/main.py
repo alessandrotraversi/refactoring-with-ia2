@@ -59,25 +59,39 @@ def ask(body: AskRequest,
         span.set_attribute("app.employee_id", x_employee_id or "")
         telemetry.capture(span, "app.question", question)
 
-        with tracer.start_as_current_span("cache.exact.lookup") as step:
-            cached = cache.get_exact(question)
-            step.set_attribute("app.cache.hit", cached is not None)
-        if cached is not None:
-            span.set_attribute("app.origin", "exact_cache")
-            return {**cached, "origin": "exact_cache"}
+        # Pergunta sobre a situação do próprio colaborador: a resposta depende de dados de uma pessoa que mudam no
+        # hr-fake, então não é reaproveitável — não lê nem grava cache (ADR 0001, INC-02).
+        personal = bool(x_employee_id) and hr.is_personal(question)
+        cacheable = not personal
 
-        embedding = llm.embed([question])[0]
-        with tracer.start_as_current_span("cache.semantic.lookup") as step:
-            semantic = cache.get_semantic(embedding)
-            step.set_attribute("app.cache.hit", semantic is not None)
-        if semantic is not None:
-            response, similarity = semantic
-            span.set_attribute("app.origin", "semantic_cache")
-            span.set_attribute("app.semantic_similarity", similarity)
-            return {**response, "origin": "semantic_cache"}
+        # Um span de cache em toda requisição, com a decisão tomada: bypass, exact_hit, semantic_hit ou miss.
+        embedding = None
+        with tracer.start_as_current_span("cache.lookup") as step:
+            step.set_attribute("app.cache.eligible", cacheable)
+            if not cacheable:
+                step.set_attribute("app.cache.result", "bypass")
+            else:
+                with tracer.start_as_current_span("cache.exact.lookup"):
+                    cached = cache.get_exact(tenant_id, question)
+                if cached is not None:
+                    step.set_attribute("app.cache.result", "exact_hit")
+                    span.set_attribute("app.origin", "exact_cache")
+                    return {**cached, "origin": "exact_cache"}
+                embedding = llm.embed([question])[0]
+                with tracer.start_as_current_span("cache.semantic.lookup"):
+                    semantic = cache.get_semantic(tenant_id, embedding)
+                if semantic is not None:
+                    response, similarity = semantic
+                    step.set_attribute("app.cache.result", "semantic_hit")
+                    span.set_attribute("app.origin", "semantic_cache")
+                    span.set_attribute("app.semantic_similarity", similarity)
+                    return {**response, "origin": "semantic_cache"}
+                step.set_attribute("app.cache.result", "miss")
+        if embedding is None:
+            embedding = llm.embed([question])[0]
 
         employee = None
-        if x_employee_id and hr.is_personal(question):
+        if personal:
             with tracer.start_as_current_span("hr.employee.lookup"):
                 employee = hr.get_employee(tenant_id, x_employee_id)
         sensitive = telemetry.sensitive_values(employee)
@@ -94,9 +108,10 @@ def ask(body: AskRequest,
                    if doc_id in titles]
         response = {"answer": answer, "sources": sources}
 
-        with tracer.start_as_current_span("cache.store"):
-            cache.put_exact(question, response)
-            cache.put_semantic(question, embedding, response)
+        if cacheable and employee is None:
+            with tracer.start_as_current_span("cache.store"):
+                cache.put_exact(tenant_id, question, response)
+                cache.put_semantic(tenant_id, question, embedding, response)
 
         span.set_attribute("app.origin", "model")
         span.set_attribute("app.sources", [s["document_id"] for s in sources])
