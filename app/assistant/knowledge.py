@@ -76,21 +76,28 @@ def list_documents(tenant_id: str) -> list[dict]:
 
 
 def reindex(tenant_id: str) -> dict:
-    """Indexa os documentos novos ou alterados da empresa. Documentos sem mudança são pulados."""
+    """Reconcilia o índice da empresa com os documentos publicados e invalida o que foi derivado deles (ADR 0002).
+
+    Idempotente: documentos sem mudança são pulados; documentos novos ou alterados são reindexados (os trechos da
+    versão anterior saem); trechos de documentos que deixaram de existir são apagados. Se qualquer coisa mudou, as
+    respostas guardadas da empresa deixam de valer: foram geradas a partir da base anterior.
+    """
     with db.connect() as conn:
         documents = conn.execute("SELECT doc_id, title, content, content_hash FROM documents WHERE tenant_id = %s",
                                  (tenant_id,)).fetchall()
-        indexed = {r[0]: r[1] for r in conn.execute(
-            "SELECT DISTINCT doc_id, doc_hash FROM chunks WHERE tenant_id = %s", (tenant_id,)).fetchall()}
+        indexed: dict[str, set[str]] = {}
+        for doc_id, doc_hash in conn.execute(
+                "SELECT DISTINCT doc_id, doc_hash FROM chunks WHERE tenant_id = %s", (tenant_id,)).fetchall():
+            indexed.setdefault(doc_id, set()).add(doc_hash)
 
-    summary = {"indexed": [], "unchanged": []}
+    summary = {"indexed": [], "unchanged": [], "removed": [], "invalidated_answers": 0}
     for doc_id, title, content, doc_hash in documents:
-        if indexed.get(doc_id) == doc_hash:
+        if indexed.get(doc_id) == {doc_hash}:
             summary["unchanged"].append(doc_id)
             continue
         pieces = chunk(title, content)
         vectors = llm.embed(pieces) if pieces else []
-        with db.connect() as conn:
+        with db.connect() as conn, conn.transaction():
             conn.execute("DELETE FROM chunks WHERE tenant_id = %s AND doc_id = %s", (tenant_id, doc_id))
             for ordinal, (text, vector) in enumerate(zip(pieces, vectors)):
                 conn.execute(
@@ -99,8 +106,27 @@ def reindex(tenant_id: str) -> dict:
                     (tenant_id, doc_id, doc_hash, ordinal, title, text, db.vector_literal(vector)),
                 )
         summary["indexed"].append(doc_id)
-    log.info("reindex tenant=%s indexed=%s unchanged=%s", tenant_id, summary["indexed"], summary["unchanged"])
+
+    published = {r[0] for r in documents}
+    orphans = sorted(set(indexed) - published)
+    if orphans:
+        with db.connect() as conn:
+            conn.execute("DELETE FROM chunks WHERE tenant_id = %s AND doc_id = ANY(%s)", (tenant_id, orphans))
+        summary["removed"] = orphans
+
+    if summary["indexed"] or summary["removed"]:
+        summary["invalidated_answers"] = invalidate_answers(tenant_id)
+    log.info("reindex tenant=%s indexed=%s removed=%s unchanged=%s invalidated_answers=%s", tenant_id,
+             summary["indexed"], summary["removed"], summary["unchanged"], summary["invalidated_answers"])
     return summary
+
+
+def invalidate_answers(tenant_id: str) -> int:
+    """Apaga as respostas guardadas da empresa nos dois caches. Outras empresas não são afetadas."""
+    with db.connect() as conn, conn.transaction():
+        exact = conn.execute("DELETE FROM answer_cache WHERE tenant_id = %s", (tenant_id,)).rowcount
+        semantic = conn.execute("DELETE FROM semantic_cache WHERE tenant_id = %s", (tenant_id,)).rowcount
+    return exact + semantic
 
 
 def seed() -> None:
